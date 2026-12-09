@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <malloc.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -76,6 +77,8 @@
 #include "hardware/regs/proc_pio.h"
 #include "rp1_pio_if.h"
 
+#define NUM_SM_IRQS (PROC_PIO_IRQ_MSB - PROC_PIO_IRQ_LSB + 1)
+
 typedef struct rp1_pio_handle {
     struct pio_instance base;
     const char *devname;
@@ -96,6 +99,20 @@ static inline void check_sm_param(__unused uint sm)
 static inline void check_sm_mask(__unused uint mask)
 {
     valid_params_if(PIO, mask < (1u << RP1_PIO_SM_COUNT));
+}
+
+/*
+ * The instructions are copied into a fixed-size buffer, so this has to be a
+ * real check, not a parameter assertion that is usually compiled out.
+ */
+static bool rp1_pio_program_fits(const pio_program_t *program, uint offset)
+{
+    if (program->length > RP1_PIO_INSTRUCTION_COUNT)
+        return false;
+    if (offset == PIO_ORIGIN_ANY)
+        return true;
+    return offset < RP1_PIO_INSTRUCTION_COUNT &&
+           offset + program->length <= RP1_PIO_INSTRUCTION_COUNT;
 }
 
 static pio_sm_config rp1_pio_get_default_sm_config(PIO)
@@ -241,16 +258,20 @@ static uint rp1_pio_encode_nop(PIO)
 static int rp1_ioctl(PIO pio, int request, void *args)
 {
     RP1_PIO rp = (RP1_PIO)pio;
-    int err = ioctl(rp->fd, request, args);
-    switch (err) {
-    case -EREMOTEIO:
-    case -ETIMEDOUT:
-        pio_panic("Error communicating with RP1");
-        break;
-    default:
-        break;
+    int ret = ioctl(rp->fd, request, args);
+
+    if (ret < 0) {
+        ret = -errno;
+        switch (ret) {
+        case -EREMOTEIO:
+        case -ETIMEDOUT:
+            pio_panic("Error communicating with RP1");
+            break;
+        default:
+            break;
+        }
     }
-    return err;
+    return ret;
 }
 
 static int rp1_pio_sm_config_xfer(PIO pio, uint sm, uint dir, uint buf_size, uint buf_count)
@@ -264,6 +285,13 @@ static int rp1_pio_sm_config_xfer(PIO pio, uint sm, uint dir, uint buf_size, uin
     else
         err = rp1_ioctl(pio, PIO_IOC_SM_CONFIG_XFER, &args);
     return err;
+}
+
+static int rp1_pio_sm_config_xfer_flags(PIO pio, uint sm, uint dir, uint buf_size, uint buf_count, uint flags)
+{
+    struct rp1_pio_sm_config_xfer_v2_args args = { .sm = sm, .dir = dir, .buf_size = buf_size, .buf_count = buf_count, .flags = flags };
+    check_sm_param(sm);
+    return rp1_ioctl(pio, PIO_IOC_SM_CONFIG_XFER_V2, &args);
 }
 
 static int rp1_pio_sm_xfer_data(PIO pio, uint sm, uint dir, uint data_bytes, void *data)
@@ -286,6 +314,8 @@ static bool rp1_pio_can_add_program_at_offset(PIO pio, const pio_program_t *prog
     valid_params_if(PIO, offset < RP1_PIO_INSTRUCTION_COUNT || offset == PIO_ORIGIN_ANY);
     valid_params_if(PIO, program->length <= RP1_PIO_INSTRUCTION_COUNT);
     valid_params_if(PIO, offset + program->length <= RP1_PIO_INSTRUCTION_COUNT || offset == PIO_ORIGIN_ANY);
+    if (!rp1_pio_program_fits(program, offset))
+        return false;
     if (program->origin >= 0 && (uint)program->origin != offset)
         return false;
     if (offset != PIO_ORIGIN_ANY)
@@ -298,13 +328,18 @@ static bool rp1_pio_can_add_program_at_offset(PIO pio, const pio_program_t *prog
 static uint rp1_pio_add_program_at_offset(PIO pio, const pio_program_t *program, uint offset)
 {
     struct rp1_pio_add_program_args args = { .num_instrs = program->length, .origin = program->origin };
+    int ret;
+
     valid_params_if(PIO, offset < RP1_PIO_INSTRUCTION_COUNT || offset == PIO_ORIGIN_ANY);
     valid_params_if(PIO, program->length <= RP1_PIO_INSTRUCTION_COUNT);
     valid_params_if(PIO, offset + program->length <= RP1_PIO_INSTRUCTION_COUNT || offset == PIO_ORIGIN_ANY);
+    if (!rp1_pio_program_fits(program, offset))
+        return PIO_ORIGIN_INVALID;
     if (offset != PIO_ORIGIN_ANY)
         args.origin = offset;
     memcpy(args.instrs, program->instructions, program->length * sizeof(uint16_t));
-    return rp1_ioctl(pio, PIO_IOC_ADD_PROGRAM, &args);
+    ret = rp1_ioctl(pio, PIO_IOC_ADD_PROGRAM, &args);
+    return (ret < 0) ? PIO_ORIGIN_INVALID : (uint)ret;
 }
 
 static bool rp1_pio_remove_program(PIO pio, const pio_program_t *program, uint offset)
@@ -382,7 +417,8 @@ static void rp1_pio_sm_exec(PIO pio, uint sm, uint instr, bool blocking)
     struct rp1_pio_sm_exec_args args = { .sm = sm, .instr = instr, .blocking = blocking };
 
     check_sm_param(sm);
-    (void)rp1_ioctl(pio, PIO_IOC_SM_EXEC, &args);
+    if (rp1_ioctl(pio, PIO_IOC_SM_EXEC, &args) < 0)
+        pio_panic("Failed to exec PIO instruction");
 }
 
 static void rp1_pio_sm_clear_fifos(PIO pio, uint sm)
@@ -517,7 +553,8 @@ static void rp1_pio_sm_put(PIO pio, uint sm, uint32_t data, bool blocking)
     struct rp1_pio_sm_put_args args = { .sm = (uint16_t)sm, .blocking = blocking, .data = data };
 
     check_sm_param(sm);
-    (void)rp1_ioctl(pio, PIO_IOC_SM_PUT, &args);
+    if (rp1_ioctl(pio, PIO_IOC_SM_PUT, &args) < 0)
+        pio_panic("Failed to put PIO FIFO data");
 }
 
 static uint32_t rp1_pio_sm_get(PIO pio, uint sm, bool blocking)
@@ -525,7 +562,8 @@ static uint32_t rp1_pio_sm_get(PIO pio, uint sm, bool blocking)
     struct rp1_pio_sm_get_args args = { .sm = (uint16_t)sm, .blocking = blocking };
 
     check_sm_param(sm);
-    (void)rp1_ioctl(pio, PIO_IOC_SM_GET, &args);
+    if (rp1_ioctl(pio, PIO_IOC_SM_GET, &args) < 0)
+        pio_panic("Failed to get PIO FIFO data");
     return args.data;
 }
 
@@ -535,6 +573,30 @@ static void rp1_pio_sm_set_dmactrl(PIO pio, uint sm, bool is_tx, uint32_t ctrl)
 
     check_sm_param(sm);
     (void)rp1_ioctl(pio, PIO_IOC_SM_SET_DMACTRL, &args);
+}
+
+static uint32_t rp1_pio_sm_get_dmactrl(PIO pio, uint sm, bool is_tx)
+{
+    struct rp1_pio_sm_set_dmactrl_args args = { .sm = sm, .is_tx = is_tx, .ctrl = 0 };
+
+    check_sm_param(sm);
+
+    if (rp1_ioctl(pio, PIO_IOC_SM_GET_DMACTRL, &args) < 0)
+        pio_panic("Failed to get DMACTRL");
+
+    return args.ctrl;
+}
+
+static uint32_t rp1_pio_sm_get_flags(PIO pio, uint sm, uint32_t flags, bool clear, uint32_t timeout)
+{
+    struct rp1_pio_sm_get_flags_args args = { .sm = sm, .flags = flags, .clear = clear, .timeout = timeout };
+
+    check_sm_param(sm);
+
+    if (rp1_ioctl(pio, PIO_IOC_SM_GET_FLAGS, &args) < 0)
+        pio_panic("Failed to get FIFO flags");
+
+    return args.flags;
 }
 
 static bool rp1_pio_sm_is_rx_fifo_empty(PIO pio, uint sm)
@@ -634,6 +696,68 @@ static void rp1_smc_set_sideset_pins(PIO, pio_sm_config *config, uint sideset_ba
     valid_params_if(PIO, sideset_base < RP1_PIO_GPIO_COUNT);
     c->pinctrl = (c->pinctrl & ~PROC_PIO_SM0_PINCTRL_SIDESET_BASE_BITS) |
                  (sideset_base << PROC_PIO_SM0_PINCTRL_SIDESET_BASE_LSB);
+}
+
+static void rp1_smc_set_out_pin_base(PIO, pio_sm_config *config, uint out_base)
+{
+    smc_to_rp1(config, c);
+    valid_params_if(PIO, out_base < RP1_PIO_GPIO_COUNT);
+    c->pinctrl = (c->pinctrl & ~PROC_PIO_SM0_PINCTRL_OUT_BASE_BITS) |
+                 (out_base << PROC_PIO_SM0_PINCTRL_OUT_BASE_LSB);
+}
+
+static void rp1_smc_set_out_pin_count(PIO, pio_sm_config *config, uint out_count)
+{
+    smc_to_rp1(config, c);
+    valid_params_if(PIO, out_count <= RP1_PIO_GPIO_COUNT);
+    c->pinctrl = (c->pinctrl & ~PROC_PIO_SM0_PINCTRL_OUT_COUNT_BITS) |
+                 (out_count << PROC_PIO_SM0_PINCTRL_OUT_COUNT_LSB);
+}
+
+static void rp1_smc_set_set_pin_base(PIO, pio_sm_config *config, uint set_base)
+{
+    smc_to_rp1(config, c);
+    valid_params_if(PIO, set_base < RP1_PIO_GPIO_COUNT);
+    c->pinctrl = (c->pinctrl & ~PROC_PIO_SM0_PINCTRL_SET_BASE_BITS) |
+                 (set_base << PROC_PIO_SM0_PINCTRL_SET_BASE_LSB);
+}
+
+static void rp1_smc_set_set_pin_count(PIO, pio_sm_config *config, uint set_count)
+{
+    smc_to_rp1(config, c);
+    valid_params_if(PIO, set_count <= 5);
+    c->pinctrl = (c->pinctrl & ~PROC_PIO_SM0_PINCTRL_SET_COUNT_BITS) |
+                 (set_count << PROC_PIO_SM0_PINCTRL_SET_COUNT_LSB);
+}
+
+static void rp1_smc_set_in_pin_base(PIO, pio_sm_config *config, uint in_base)
+{
+    smc_to_rp1(config, c);
+    valid_params_if(PIO, in_base < RP1_PIO_GPIO_COUNT);
+    c->pinctrl = (c->pinctrl & ~PROC_PIO_SM0_PINCTRL_IN_BASE_BITS) |
+                 (in_base << PROC_PIO_SM0_PINCTRL_IN_BASE_LSB);
+}
+
+static void rp1_smc_set_in_pin_count(PIO, __unused pio_sm_config *config, __unused uint in_count)
+{
+    /* RP1 PIO has no IN_COUNT field - the count is fixed at 32 */
+    valid_params_if(PIO, in_count == 32);
+}
+
+static void rp1_smc_set_sideset_pin_base(PIO, pio_sm_config *config, uint sideset_base)
+{
+    smc_to_rp1(config, c);
+    valid_params_if(PIO, sideset_base < RP1_PIO_GPIO_COUNT);
+    c->pinctrl = (c->pinctrl & ~PROC_PIO_SM0_PINCTRL_SIDESET_BASE_BITS) |
+                 (sideset_base << PROC_PIO_SM0_PINCTRL_SIDESET_BASE_LSB);
+}
+
+static void rp1_smc_set_sideset_pin_count(PIO, pio_sm_config *config, uint sideset_count)
+{
+    smc_to_rp1(config, c);
+    valid_params_if(PIO, sideset_count <= 5);
+    c->pinctrl = (c->pinctrl & ~PROC_PIO_SM0_PINCTRL_SIDESET_COUNT_BITS) |
+                 (sideset_count << PROC_PIO_SM0_PINCTRL_SIDESET_COUNT_LSB);
 }
 
 static void rp1_smc_set_sideset(PIO, pio_sm_config *config, uint bit_count, bool optional, bool pindirs)
@@ -822,6 +946,60 @@ static void rp1_pio_gpio_init(PIO pio, uint pin)
     rp1_gpio_set_function(pio, pin, RP1_GPIO_FUNC_PIO);
 }
 
+static void rp1_pio_irq_set_enabled(PIO pio, uint irq_index, bool enabled)
+{
+    struct rp1_pio_irq_set_enabled_args args = { .irq_index = irq_index, .enabled = enabled };
+    valid_params_if(PIO, irq_index < RP1_PIO_IRQ_COUNT);
+    (void)rp1_ioctl(pio, PIO_IOC_IRQ_SET_ENABLED, &args);
+}
+
+static bool rp1_pio_irq_is_enabled(PIO pio, uint irq_index)
+{
+    struct rp1_pio_irq_set_enabled_args args = { .irq_index = irq_index };
+    valid_params_if(PIO, irq_index < RP1_PIO_IRQ_COUNT);
+    (void)rp1_ioctl(pio, PIO_IOC_IRQ_IS_ENABLED, &args);
+    return args.enabled;
+}
+
+static void rp1_pio_set_irqn_source_mask_enabled(PIO pio, uint irq_index, uint32_t source_mask, bool enabled)
+{
+    struct rp1_pio_set_irqn_source_mask_enabled_args args =
+        { .irq_index = irq_index, .source_mask = source_mask, .enabled = enabled };
+    valid_params_if(PIO, irq_index < RP1_PIO_IRQ_COUNT);
+    (void)rp1_ioctl(pio, PIO_IOC_SET_IRQN_SOURCE_MASK_ENABLED, &args);
+}
+
+static bool rp1_pio_interrupt_get(PIO pio, uint pio_interrupt_num)
+{
+    struct rp1_pio_interrupt_get_args args = { .pio_interrupt_num = pio_interrupt_num };
+    invalid_params_if(PIO, pio_interrupt_num >= NUM_SM_IRQS);
+    (void)rp1_ioctl(pio, PIO_IOC_INTERRUPT_GET, &args);
+    return !!args.active;
+}
+
+static void rp1_pio_interrupt_clear(PIO pio, uint pio_interrupt_num)
+{
+    struct rp1_pio_interrupt_clear_args args = { .pio_interrupt_num = pio_interrupt_num };
+    invalid_params_if(PIO, pio_interrupt_num >= NUM_SM_IRQS);
+    (void)rp1_ioctl(pio, PIO_IOC_INTERRUPT_CLEAR, &args);
+}
+
+static int rp1_pio_irq_claim(PIO pio)
+{
+    struct rp1_pio_irq_claim_args args = { .irq_index = -1 };
+    (void)rp1_ioctl(pio, PIO_IOC_IRQ_CLAIM, &args);
+    return args.irq_index;
+}
+
+static uint32_t rp1_pio_irq_wait(PIO pio, uint timeout_ms)
+{
+    struct rp1_pio_irq_wait_args args = { .timeout_ms = timeout_ms };
+    int ret = rp1_ioctl(pio, PIO_IOC_IRQ_WAIT, &args);
+    if (ret < 0)
+        return ~0;
+    return args.active_mask;
+}
+
 static PIO rp1_create_instance(PIO_CHIP_T *chip, uint index)
 {
     char pathbuf[20];
@@ -839,8 +1017,10 @@ static PIO rp1_create_instance(PIO_CHIP_T *chip, uint index)
     pio->base.chip = chip;
     pio->fd = -1;
     pio->devname = strdup(pathbuf);
-
-    rp1_pio_clear_instruction_memory(&pio->base);
+    if (!pio->devname) {
+        free(pio);
+        return PIO_ERR(-ENOMEM);
+    }
 
     return &pio->base;
 }
@@ -850,7 +1030,7 @@ static int rp1_open_instance(PIO pio)
     RP1_PIO rp = (RP1_PIO)pio;
     int fd;
 
-    fd = open(rp->devname, O_RDWR, O_CLOEXEC);
+    fd = open(rp->devname, O_RDWR | O_CLOEXEC);
     if (fd < 0)
         return -errno;
     rp->fd = fd;
@@ -861,6 +1041,8 @@ static void rp1_close_instance(PIO pio)
 {
     RP1_PIO rp = (RP1_PIO)pio;
     close(rp->fd);
+    /* Don't leave a stale descriptor that might end up referring to another file */
+    rp->fd = -1;
 }
 
 DECLARE_PIO_CHIP(rp1) {
@@ -869,12 +1051,14 @@ DECLARE_PIO_CHIP(rp1) {
     .instr_count = RP1_PIO_INSTRUCTION_COUNT,
     .sm_count =  RP1_PIO_SM_COUNT,
     .fifo_depth = 8,
+    .irq_count = RP1_PIO_IRQ_COUNT,
 
     .create_instance = rp1_create_instance,
     .open_instance = rp1_open_instance,
     .close_instance = rp1_close_instance,
 
     .pio_sm_config_xfer = rp1_pio_sm_config_xfer,
+    .pio_sm_config_xfer_flags = rp1_pio_sm_config_xfer_flags,
     .pio_sm_xfer_data = rp1_pio_sm_xfer_data,
 
     .pio_can_add_program_at_offset = rp1_pio_can_add_program_at_offset,
@@ -934,6 +1118,8 @@ DECLARE_PIO_CHIP(rp1) {
     .pio_sm_put = rp1_pio_sm_put,
     .pio_sm_get = rp1_pio_sm_get,
     .pio_sm_set_dmactrl = rp1_pio_sm_set_dmactrl,
+    .pio_sm_get_dmactrl = rp1_pio_sm_get_dmactrl,
+    .pio_sm_get_flags = rp1_pio_sm_get_flags,
     .pio_sm_is_rx_fifo_empty = rp1_pio_sm_is_rx_fifo_empty,
     .pio_sm_is_rx_fifo_full = rp1_pio_sm_is_rx_fifo_full,
     .pio_sm_get_rx_fifo_level = rp1_pio_sm_get_rx_fifo_level,
@@ -958,6 +1144,16 @@ DECLARE_PIO_CHIP(rp1) {
     .smc_set_out_special = rp1_smc_set_out_special,
     .smc_set_mov_status = rp1_smc_set_mov_status,
 
+    /* Additions for V2 SDK */
+    .smc_set_out_pin_base = rp1_smc_set_out_pin_base,
+    .smc_set_out_pin_count = rp1_smc_set_out_pin_count,
+    .smc_set_set_pin_base = rp1_smc_set_set_pin_base,
+    .smc_set_set_pin_count = rp1_smc_set_set_pin_count,
+    .smc_set_in_pin_base = rp1_smc_set_in_pin_base,
+    .smc_set_in_pin_count = rp1_smc_set_in_pin_count,
+    .smc_set_sideset_pin_base = rp1_smc_set_sideset_pin_base,
+    .smc_set_sideset_pin_count = rp1_smc_set_sideset_pin_count,
+
     .clock_get_hz = rp1_clock_get_hz,
 
     .pio_gpio_init = rp1_pio_gpio_init,
@@ -969,4 +1165,12 @@ DECLARE_PIO_CHIP(rp1) {
     .gpio_set_oeover = rp1_gpio_set_oeover,
     .gpio_set_input_enabled = rp1_gpio_set_input_enabled,
     .gpio_set_drive_strength = rp1_gpio_set_drive_strength,
+
+    .set_irqn_source_mask_enabled = rp1_pio_set_irqn_source_mask_enabled,
+    .irq_set_enabled = rp1_pio_irq_set_enabled,
+    .irq_is_enabled = rp1_pio_irq_is_enabled,
+    .pio_interrupt_get = rp1_pio_interrupt_get,
+    .pio_interrupt_clear = rp1_pio_interrupt_clear,
+    .pio_irq_claim = rp1_pio_irq_claim,
+    .pio_irq_wait = rp1_pio_irq_wait,
 };
