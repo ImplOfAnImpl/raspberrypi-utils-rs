@@ -10,6 +10,7 @@ fn main() {
     // Build the library using cmake
     let dst = cmake::Config::new(&piolib_dir)
         .define("BUILD_SHARED_LIBS", "OFF")
+        .define("PIOLIB_BUILD_EXAMPLES", "OFF")
         // .cflag("-fkeep-inline-functions")
         .build();
 

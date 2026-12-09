@@ -7,11 +7,13 @@ project(piolib)
 # multiarch library directory) is known
 include(GNUInstallDirs)
 
-# The examples are always built, but are only installed on request, so
-# that a local install does not put them on everyone's PATH
+# Build examples by default and install them only on request.
+option(PIOLIB_BUILD_EXAMPLES "Build the piolib example programs" ON)
 option(PIOLIB_INSTALL_EXAMPLES "Install the piolib example programs" OFF)
 
-add_subdirectory(examples)
+if(PIOLIB_BUILD_EXAMPLES)
+    add_subdirectory(examples)
+endif()
 
 add_compile_definitions(LIBRARY_BUILD=1)
 
