@@ -7,6 +7,8 @@
 // Include the generated bindings
 include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 
+pub use piolib_origin_any as PIO_ORIGIN_ANY;
+
 mod ws2812;
 
 pub use ws2812::*;
