@@ -255,23 +255,12 @@ static uint rp1_pio_encode_nop(PIO)
     return _pio_encode_nop();
 }
 
-static int rp1_ioctl(PIO pio, int request, void *args)
+static int rp1_ioctl(PIO pio, unsigned long request, void *args)
 {
     RP1_PIO rp = (RP1_PIO)pio;
     int ret = ioctl(rp->fd, request, args);
 
-    if (ret < 0) {
-        ret = -errno;
-        switch (ret) {
-        case -EREMOTEIO:
-        case -ETIMEDOUT:
-            pio_panic("Error communicating with RP1");
-            break;
-        default:
-            break;
-        }
-    }
-    return ret;
+    return ret < 0 ? -errno : ret;
 }
 
 static int rp1_pio_sm_config_xfer(PIO pio, uint sm, uint dir, uint buf_size, uint buf_count)
@@ -325,21 +314,19 @@ static bool rp1_pio_can_add_program_at_offset(PIO pio, const pio_program_t *prog
     return (err > 0);
 }
 
-static uint rp1_pio_add_program_at_offset(PIO pio, const pio_program_t *program, uint offset)
+static int rp1_pio_add_program_at_offset(PIO pio, const pio_program_t *program, uint offset)
 {
     struct rp1_pio_add_program_args args = { .num_instrs = program->length, .origin = program->origin };
-    int ret;
 
     valid_params_if(PIO, offset < RP1_PIO_INSTRUCTION_COUNT || offset == PIO_ORIGIN_ANY);
     valid_params_if(PIO, program->length <= RP1_PIO_INSTRUCTION_COUNT);
     valid_params_if(PIO, offset + program->length <= RP1_PIO_INSTRUCTION_COUNT || offset == PIO_ORIGIN_ANY);
     if (!rp1_pio_program_fits(program, offset))
-        return PIO_ORIGIN_INVALID;
+        return -EINVAL;
     if (offset != PIO_ORIGIN_ANY)
         args.origin = offset;
     memcpy(args.instrs, program->instructions, program->length * sizeof(uint16_t));
-    ret = rp1_ioctl(pio, PIO_IOC_ADD_PROGRAM, &args);
-    return (ret < 0) ? PIO_ORIGIN_INVALID : (uint)ret;
+    return rp1_ioctl(pio, PIO_IOC_ADD_PROGRAM, &args);
 }
 
 static bool rp1_pio_remove_program(PIO pio, const pio_program_t *program, uint offset)
@@ -362,12 +349,12 @@ static bool rp1_pio_sm_claim(PIO pio, uint sm)
     return (rp1_ioctl(pio, PIO_IOC_SM_CLAIM, &args) >= 0);
 }
 
-static bool rp1_pio_sm_claim_mask(PIO pio, uint mask)
+static int rp1_pio_sm_claim_mask(PIO pio, uint mask)
 {
     struct rp1_pio_sm_claim_args args = { .mask = mask };
     valid_params_if(PIO, !!mask);
     check_sm_mask(mask);
-    return (rp1_ioctl(pio, PIO_IOC_SM_CLAIM, &args) >= 0);
+    return rp1_ioctl(pio, PIO_IOC_SM_CLAIM, &args);
 }
 
 static bool rp1_pio_sm_unclaim(PIO pio, uint sm)
@@ -394,13 +381,13 @@ static bool rp1_pio_sm_is_claimed(PIO pio, uint sm)
     return (err > 0);
 }
 
-static void rp1_pio_sm_init(PIO pio, uint sm, uint initial_pc, const pio_sm_config *config)
+static int rp1_pio_sm_init(PIO pio, uint sm, uint initial_pc, const pio_sm_config *config)
 {
     smc_to_rp1(config, c);
     struct rp1_pio_sm_init_args args = { .sm = sm, .initial_pc = initial_pc, .config = *c };
     valid_params_if(PIO, initial_pc < RP1_PIO_INSTRUCTION_COUNT);
 
-    (void)rp1_ioctl(pio, PIO_IOC_SM_INIT, &args);
+    return rp1_ioctl(pio, PIO_IOC_SM_INIT, &args);
 }
 
 static void rp1_pio_sm_set_config(PIO pio, uint sm, const pio_sm_config *config)
@@ -409,24 +396,23 @@ static void rp1_pio_sm_set_config(PIO pio, uint sm, const pio_sm_config *config)
     struct rp1_pio_sm_init_args args = { .sm = sm, .config = *c };
 
     check_sm_param(sm);
-    (void)rp1_ioctl(pio, PIO_IOC_SM_SET_CONFIG, &args);
+    pio_report_status(pio, rp1_ioctl(pio, PIO_IOC_SM_SET_CONFIG, &args), "Failed RP1 PIO_IOC_SM_SET_CONFIG");
 }
 
-static void rp1_pio_sm_exec(PIO pio, uint sm, uint instr, bool blocking)
+static int rp1_pio_sm_exec(PIO pio, uint sm, uint instr, bool blocking)
 {
     struct rp1_pio_sm_exec_args args = { .sm = sm, .instr = instr, .blocking = blocking };
 
     check_sm_param(sm);
-    if (rp1_ioctl(pio, PIO_IOC_SM_EXEC, &args) < 0)
-        pio_panic("Failed to exec PIO instruction");
+    return rp1_ioctl(pio, PIO_IOC_SM_EXEC, &args);
 }
 
-static void rp1_pio_sm_clear_fifos(PIO pio, uint sm)
+static int rp1_pio_sm_clear_fifos(PIO pio, uint sm)
 {
     struct rp1_pio_sm_clear_fifos_args args = { .sm = sm };
 
     check_sm_param(sm);
-    (void)rp1_ioctl(pio, PIO_IOC_SM_CLEAR_FIFOS, &args);
+    return rp1_ioctl(pio, PIO_IOC_SM_CLEAR_FIFOS, &args);
 }
 
 static void rp1_pio_calculate_clkdiv_from_float(float div, uint16_t *div_int, uint8_t *div_frac)
@@ -446,7 +432,7 @@ static void rp1_pio_sm_set_clkdiv_int_frac(PIO pio, uint sm, uint16_t div_int, u
 
     check_sm_param(sm);
     invalid_params_if(PIO, div_int == 0 && div_frac != 0);
-    (void)rp1_ioctl(pio, PIO_IOC_SM_SET_CLKDIV, &args);
+    pio_report_status(pio, rp1_ioctl(pio, PIO_IOC_SM_SET_CLKDIV, &args), "Failed RP1 PIO_IOC_SM_SET_CLKDIV");
 }
 
 static void rp1_pio_sm_set_clkdiv(PIO pio, uint sm, float div)
@@ -464,25 +450,25 @@ static void rp1_pio_sm_set_pins(PIO pio, uint sm, uint32_t pin_values)
     struct rp1_pio_sm_set_pins_args args = { .sm = sm, .values = pin_values, .mask = GPIOS_MASK };
 
     check_sm_param(sm);
-    (void)rp1_ioctl(pio, PIO_IOC_SM_SET_PINS, &args);
+    pio_report_status(pio, rp1_ioctl(pio, PIO_IOC_SM_SET_PINS, &args), "Failed RP1 PIO_IOC_SM_SET_PINS");
 }
 
-static void rp1_pio_sm_set_pins_with_mask(PIO pio, uint sm, uint32_t pin_values, uint32_t pin_mask)
+static int rp1_pio_sm_set_pins_with_mask(PIO pio, uint sm, uint32_t pin_values, uint32_t pin_mask)
 {
     struct rp1_pio_sm_set_pins_args args = { .sm = sm, .values = pin_values, .mask = pin_mask };
 
     check_sm_param(sm);
-    (void)rp1_ioctl(pio, PIO_IOC_SM_SET_PINS, &args);
+    return rp1_ioctl(pio, PIO_IOC_SM_SET_PINS, &args);
 }
 
-static void rp1_pio_sm_set_pindirs_with_mask(PIO pio, uint sm, uint32_t pin_dirs, uint32_t pin_mask)
+static int rp1_pio_sm_set_pindirs_with_mask(PIO pio, uint sm, uint32_t pin_dirs, uint32_t pin_mask)
 {
     struct rp1_pio_sm_set_pindirs_args args = { .sm = sm, .dirs = pin_dirs, .mask = pin_mask };
 
     check_sm_param(sm);
     valid_params_if(PIO, (pin_dirs & GPIOS_MASK) == pin_dirs);
     valid_params_if(PIO, (pin_mask & GPIOS_MASK) == pin_mask);
-    (void)rp1_ioctl(pio, PIO_IOC_SM_SET_PINDIRS, &args);
+    return rp1_ioctl(pio, PIO_IOC_SM_SET_PINDIRS, &args);
 }
 
 static void rp1_pio_sm_set_consecutive_pindirs(PIO pio, uint sm, uint pin_base, uint pin_count, bool is_out)
@@ -494,42 +480,42 @@ static void rp1_pio_sm_set_consecutive_pindirs(PIO pio, uint sm, uint pin_base, 
     valid_params_if(PIO, pin_base < RP1_PIO_GPIO_COUNT &&
                     pin_count < RP1_PIO_GPIO_COUNT &&
                     (pin_base + pin_count) < RP1_PIO_GPIO_COUNT);
-    (void)rp1_ioctl(pio, PIO_IOC_SM_SET_PINDIRS, &args);
+    pio_report_status(pio, rp1_ioctl(pio, PIO_IOC_SM_SET_PINDIRS, &args), "Failed RP1 PIO_IOC_SM_SET_PINDIRS");
 }
 
 static void rp1_pio_sm_set_enabled(PIO pio, uint sm, bool enabled)
 {
     struct rp1_pio_sm_set_enabled_args args = { .mask = (1 << sm), .enable = enabled };
     check_sm_param(sm);
-    (void)rp1_ioctl(pio, PIO_IOC_SM_SET_ENABLED, &args);
+    pio_report_status(pio, rp1_ioctl(pio, PIO_IOC_SM_SET_ENABLED, &args), "Failed RP1 PIO_IOC_SM_SET_ENABLED");
 }
 
-static void rp1_pio_sm_set_enabled_mask(PIO pio, uint32_t mask, bool enabled)
+static int rp1_pio_sm_set_enabled_mask(PIO pio, uint32_t mask, bool enabled)
 {
     struct rp1_pio_sm_set_enabled_args args = { .mask = (uint16_t)mask, .enable = enabled };
     check_sm_mask(mask);
-    (void)rp1_ioctl(pio, PIO_IOC_SM_SET_ENABLED, &args);
+    return rp1_ioctl(pio, PIO_IOC_SM_SET_ENABLED, &args);
 }
 
 static void rp1_pio_sm_restart(PIO pio, uint sm)
 {
     struct rp1_pio_sm_restart_args args = { .mask = (1 << sm) };
     check_sm_param(sm);
-    (void)rp1_ioctl(pio, PIO_IOC_SM_RESTART, &args);
+    pio_report_status(pio, rp1_ioctl(pio, PIO_IOC_SM_RESTART, &args), "Failed RP1 PIO_IOC_SM_RESTART");
 }
 
 static void rp1_pio_sm_restart_mask(PIO pio, uint32_t mask)
 {
     struct rp1_pio_sm_restart_args args = { .mask = (uint16_t)mask };
     check_sm_mask(mask);
-    (void)rp1_ioctl(pio, PIO_IOC_SM_RESTART, &args);
+    pio_report_status(pio, rp1_ioctl(pio, PIO_IOC_SM_RESTART, &args), "Failed RP1 PIO_IOC_SM_RESTART");
 }
 
 static void rp1_pio_sm_clkdiv_restart(PIO pio, uint sm)
 {
     struct rp1_pio_sm_clkdiv_restart_args args = { .mask = (1 << sm) };
     check_sm_param(sm);
-    (void)rp1_ioctl(pio, PIO_IOC_SM_CLKDIV_RESTART, &args);
+    pio_report_status(pio, rp1_ioctl(pio, PIO_IOC_SM_CLKDIV_RESTART, &args), "Failed RP1 PIO_IOC_SM_CLKDIV_RESTART");
 }
 
 static void rp1_pio_sm_clkdiv_restart_mask(PIO pio, uint32_t mask)
@@ -537,34 +523,38 @@ static void rp1_pio_sm_clkdiv_restart_mask(PIO pio, uint32_t mask)
     struct rp1_pio_sm_restart_args args = { .mask = (uint16_t)mask };
 
     check_sm_mask(mask);
-    (void)rp1_ioctl(pio, PIO_IOC_SM_CLKDIV_RESTART, &args);
+    pio_report_status(pio, rp1_ioctl(pio, PIO_IOC_SM_CLKDIV_RESTART, &args), "Failed RP1 PIO_IOC_SM_CLKDIV_RESTART");
 }
 
-static void rp1_pio_sm_enable_sync(PIO pio, uint32_t mask)
+static int rp1_pio_sm_enable_sync(PIO pio, uint32_t mask)
 {
     struct rp1_pio_sm_enable_sync_args args = { .mask = (uint16_t)mask };
 
     check_sm_mask(mask);
-    (void)rp1_ioctl(pio, PIO_IOC_SM_ENABLE_SYNC, &args);
+    return rp1_ioctl(pio, PIO_IOC_SM_ENABLE_SYNC, &args);
 }
 
-static void rp1_pio_sm_put(PIO pio, uint sm, uint32_t data, bool blocking)
+static int rp1_pio_sm_put(PIO pio, uint sm, uint32_t data, bool blocking)
 {
     struct rp1_pio_sm_put_args args = { .sm = (uint16_t)sm, .blocking = blocking, .data = data };
 
     check_sm_param(sm);
-    if (rp1_ioctl(pio, PIO_IOC_SM_PUT, &args) < 0)
-        pio_panic("Failed to put PIO FIFO data");
+    return rp1_ioctl(pio, PIO_IOC_SM_PUT, &args);
 }
 
-static uint32_t rp1_pio_sm_get(PIO pio, uint sm, bool blocking)
+static int rp1_pio_sm_get(PIO pio, uint sm, bool blocking, uint32_t *result)
 {
     struct rp1_pio_sm_get_args args = { .sm = (uint16_t)sm, .blocking = blocking };
 
     check_sm_param(sm);
-    if (rp1_ioctl(pio, PIO_IOC_SM_GET, &args) < 0)
-        pio_panic("Failed to get PIO FIFO data");
-    return args.data;
+    if (!result)
+        return -EINVAL;
+
+    int ret = rp1_ioctl(pio, PIO_IOC_SM_GET, &args);
+    if (ret < 0)
+        return ret;
+    *result = args.data;
+    return 0;
 }
 
 static void rp1_pio_sm_set_dmactrl(PIO pio, uint sm, bool is_tx, uint32_t ctrl)
@@ -572,7 +562,7 @@ static void rp1_pio_sm_set_dmactrl(PIO pio, uint sm, bool is_tx, uint32_t ctrl)
     struct rp1_pio_sm_set_dmactrl_args args = { .sm = sm, .is_tx = is_tx, .ctrl = ctrl };
 
     check_sm_param(sm);
-    (void)rp1_ioctl(pio, PIO_IOC_SM_SET_DMACTRL, &args);
+    pio_report_status(pio, rp1_ioctl(pio, PIO_IOC_SM_SET_DMACTRL, &args), "Failed RP1 PIO_IOC_SM_SET_DMACTRL");
 }
 
 static uint32_t rp1_pio_sm_get_dmactrl(PIO pio, uint sm, bool is_tx)
@@ -581,22 +571,25 @@ static uint32_t rp1_pio_sm_get_dmactrl(PIO pio, uint sm, bool is_tx)
 
     check_sm_param(sm);
 
-    if (rp1_ioctl(pio, PIO_IOC_SM_GET_DMACTRL, &args) < 0)
-        pio_panic("Failed to get DMACTRL");
+    pio_report_status(pio, rp1_ioctl(pio, PIO_IOC_SM_GET_DMACTRL, &args),
+                      "Failed to get PIO DMACTRL");
 
     return args.ctrl;
 }
 
-static uint32_t rp1_pio_sm_get_flags(PIO pio, uint sm, uint32_t flags, bool clear, uint32_t timeout)
+static int rp1_pio_sm_get_flags(PIO pio, uint sm, uint32_t flags, bool clear, uint32_t timeout, uint32_t *result)
 {
     struct rp1_pio_sm_get_flags_args args = { .sm = sm, .flags = flags, .clear = clear, .timeout = timeout };
 
     check_sm_param(sm);
+    if (!result)
+        return -EINVAL;
 
-    if (rp1_ioctl(pio, PIO_IOC_SM_GET_FLAGS, &args) < 0)
-        pio_panic("Failed to get FIFO flags");
-
-    return args.flags;
+    int ret = rp1_ioctl(pio, PIO_IOC_SM_GET_FLAGS, &args);
+    if (ret < 0)
+        return ret;
+    *result = args.flags;
+    return 0;
 }
 
 static bool rp1_pio_sm_is_rx_fifo_empty(PIO pio, uint sm)
@@ -604,7 +597,7 @@ static bool rp1_pio_sm_is_rx_fifo_empty(PIO pio, uint sm)
     struct rp1_pio_sm_fifo_state_args args = { .sm = sm, .tx = false };
 
     check_sm_param(sm);
-    (void)rp1_ioctl(pio, PIO_IOC_SM_FIFO_STATE, &args);
+    pio_report_status(pio, rp1_ioctl(pio, PIO_IOC_SM_FIFO_STATE, &args), "Failed RP1 PIO_IOC_SM_FIFO_STATE");
     return args.empty;
 }
 
@@ -613,7 +606,7 @@ static bool rp1_pio_sm_is_rx_fifo_full(PIO pio, uint sm)
     struct rp1_pio_sm_fifo_state_args args = { .sm = sm, .tx = false };
 
     check_sm_param(sm);
-    (void)rp1_ioctl(pio, PIO_IOC_SM_FIFO_STATE, &args);
+    pio_report_status(pio, rp1_ioctl(pio, PIO_IOC_SM_FIFO_STATE, &args), "Failed RP1 PIO_IOC_SM_FIFO_STATE");
     return args.full;
 }
 
@@ -622,7 +615,7 @@ static uint rp1_pio_sm_get_rx_fifo_level(PIO pio, uint sm)
     struct rp1_pio_sm_fifo_state_args args = { .sm = sm, .tx = false };
 
     check_sm_param(sm);
-    (void)rp1_ioctl(pio, PIO_IOC_SM_FIFO_STATE, &args);
+    pio_report_status(pio, rp1_ioctl(pio, PIO_IOC_SM_FIFO_STATE, &args), "Failed RP1 PIO_IOC_SM_FIFO_STATE");
     return args.level;
 }
 
@@ -631,7 +624,7 @@ static bool rp1_pio_sm_is_tx_fifo_empty(PIO pio, uint sm)
     struct rp1_pio_sm_fifo_state_args args = { .sm = sm, .tx = true };
 
     check_sm_param(sm);
-    (void)rp1_ioctl(pio, PIO_IOC_SM_FIFO_STATE, &args);
+    pio_report_status(pio, rp1_ioctl(pio, PIO_IOC_SM_FIFO_STATE, &args), "Failed RP1 PIO_IOC_SM_FIFO_STATE");
     return args.empty;
 }
 
@@ -640,7 +633,7 @@ static bool rp1_pio_sm_is_tx_fifo_full(PIO pio, uint sm)
     struct rp1_pio_sm_fifo_state_args args = { .sm = sm, .tx = true };
 
     check_sm_param(sm);
-    (void)rp1_ioctl(pio, PIO_IOC_SM_FIFO_STATE, &args);
+    pio_report_status(pio, rp1_ioctl(pio, PIO_IOC_SM_FIFO_STATE, &args), "Failed RP1 PIO_IOC_SM_FIFO_STATE");
     return args.full;
 }
 
@@ -649,7 +642,7 @@ static uint rp1_pio_sm_get_tx_fifo_level(PIO pio, uint sm)
     struct rp1_pio_sm_fifo_state_args args = { .sm = sm, .tx = true };
 
     check_sm_param(sm);
-    (void)rp1_ioctl(pio, PIO_IOC_SM_FIFO_STATE, &args);
+    pio_report_status(pio, rp1_ioctl(pio, PIO_IOC_SM_FIFO_STATE, &args), "Failed RP1 PIO_IOC_SM_FIFO_STATE");
     return args.level;
 }
 
@@ -658,7 +651,7 @@ static void rp1_pio_sm_drain_tx_fifo(PIO pio, uint sm)
     struct rp1_pio_sm_clear_fifos_args args = { .sm = sm };
 
     check_sm_param(sm);
-    (void)rp1_ioctl(pio, PIO_IOC_SM_DRAIN_TX, &args);
+    pio_report_status(pio, rp1_ioctl(pio, PIO_IOC_SM_DRAIN_TX, &args), "Failed RP1 PIO_IOC_SM_DRAIN_TX");
 }
 
 static void rp1_smc_set_out_pins(PIO, pio_sm_config *config, uint out_base, uint out_count)
@@ -881,55 +874,55 @@ static void rp1_gpio_init(PIO pio, uint gpio)
     struct rp1_gpio_init_args args = { .gpio = gpio };
 
     valid_params_if(PIO, gpio < RP1_PIO_GPIO_COUNT);
-    (void)rp1_ioctl(pio, PIO_IOC_GPIO_INIT, &args);
+    pio_report_status(pio, rp1_ioctl(pio, PIO_IOC_GPIO_INIT, &args), "Failed RP1 PIO_IOC_GPIO_INIT");
 }
 
-static void rp1_gpio_set_function(PIO pio, uint gpio, enum gpio_function fn)
+static int rp1_gpio_set_function(PIO pio, uint gpio, enum gpio_function fn)
 {
     struct rp1_gpio_set_function_args args = { .gpio = gpio, .fn = fn };
 
     valid_params_if(PIO, gpio < RP1_PIO_GPIO_COUNT);
-    (void)rp1_ioctl(pio, PIO_IOC_GPIO_SET_FUNCTION, &args);
+    return rp1_ioctl(pio, PIO_IOC_GPIO_SET_FUNCTION, &args);
 }
 
-static void rp1_gpio_set_pulls(PIO pio, uint gpio, bool up, bool down)
+static int rp1_gpio_set_pulls(PIO pio, uint gpio, bool up, bool down)
 {
     struct rp1_gpio_set_pulls_args args = { .gpio = gpio, .up = up, .down = down };
 
     valid_params_if(PIO, gpio < RP1_PIO_GPIO_COUNT);
-    (void)rp1_ioctl(pio, PIO_IOC_GPIO_SET_PULLS, &args);
+    return rp1_ioctl(pio, PIO_IOC_GPIO_SET_PULLS, &args);
 }
 
-static void rp1_gpio_set_outover(PIO pio, uint gpio, uint value)
+static int rp1_gpio_set_outover(PIO pio, uint gpio, uint value)
 {
     struct rp1_gpio_set_args args = { .gpio = gpio, .value = value };
 
     valid_params_if(PIO, gpio < RP1_PIO_GPIO_COUNT);
-    (void)rp1_ioctl(pio, PIO_IOC_GPIO_SET_OUTOVER, &args);
+    return rp1_ioctl(pio, PIO_IOC_GPIO_SET_OUTOVER, &args);
 }
 
-static void rp1_gpio_set_inover(PIO pio, uint gpio, uint value)
+static int rp1_gpio_set_inover(PIO pio, uint gpio, uint value)
 {
     struct rp1_gpio_set_args args = { .gpio = gpio, .value = value };
 
     valid_params_if(PIO, gpio < RP1_PIO_GPIO_COUNT);
-    (void)rp1_ioctl(pio, PIO_IOC_GPIO_SET_INOVER, &args);
+    return rp1_ioctl(pio, PIO_IOC_GPIO_SET_INOVER, &args);
 }
 
-static void rp1_gpio_set_oeover(PIO pio, uint gpio, uint value)
+static int rp1_gpio_set_oeover(PIO pio, uint gpio, uint value)
 {
     struct rp1_gpio_set_args args = { .gpio = gpio, .value = value };
 
     valid_params_if(PIO, gpio < RP1_PIO_GPIO_COUNT);
-    (void)rp1_ioctl(pio, PIO_IOC_GPIO_SET_OEOVER, &args);
+    return rp1_ioctl(pio, PIO_IOC_GPIO_SET_OEOVER, &args);
 }
 
-static void rp1_gpio_set_input_enabled(PIO pio, uint gpio, bool enabled)
+static int rp1_gpio_set_input_enabled(PIO pio, uint gpio, bool enabled)
 {
     struct rp1_gpio_set_args args = { .gpio = gpio, .value = enabled };
 
     valid_params_if(PIO, gpio < RP1_PIO_GPIO_COUNT);
-    (void)rp1_ioctl(pio, PIO_IOC_GPIO_SET_INPUT_ENABLED, &args);
+    return rp1_ioctl(pio, PIO_IOC_GPIO_SET_INPUT_ENABLED, &args);
 }
 
 static void rp1_gpio_set_drive_strength(PIO pio, uint gpio, enum gpio_drive_strength drive)
@@ -937,27 +930,27 @@ static void rp1_gpio_set_drive_strength(PIO pio, uint gpio, enum gpio_drive_stre
     struct rp1_gpio_set_args args = { .gpio = gpio, .value = drive };
 
     valid_params_if(PIO, gpio < RP1_PIO_GPIO_COUNT);
-    (void)rp1_ioctl(pio, PIO_IOC_GPIO_SET_DRIVE_STRENGTH, &args);
+    pio_report_status(pio, rp1_ioctl(pio, PIO_IOC_GPIO_SET_DRIVE_STRENGTH, &args), "Failed RP1 PIO_IOC_GPIO_SET_DRIVE_STRENGTH");
 }
 
-static void rp1_pio_gpio_init(PIO pio, uint pin)
+static int rp1_pio_gpio_init(PIO pio, uint pin)
 {
     valid_params_if(PIO, pin < RP1_PIO_GPIO_COUNT);
-    rp1_gpio_set_function(pio, pin, RP1_GPIO_FUNC_PIO);
+    return rp1_gpio_set_function(pio, pin, RP1_GPIO_FUNC_PIO);
 }
 
 static void rp1_pio_irq_set_enabled(PIO pio, uint irq_index, bool enabled)
 {
     struct rp1_pio_irq_set_enabled_args args = { .irq_index = irq_index, .enabled = enabled };
     valid_params_if(PIO, irq_index < RP1_PIO_IRQ_COUNT);
-    (void)rp1_ioctl(pio, PIO_IOC_IRQ_SET_ENABLED, &args);
+    pio_report_status(pio, rp1_ioctl(pio, PIO_IOC_IRQ_SET_ENABLED, &args), "Failed RP1 PIO_IOC_IRQ_SET_ENABLED");
 }
 
 static bool rp1_pio_irq_is_enabled(PIO pio, uint irq_index)
 {
     struct rp1_pio_irq_set_enabled_args args = { .irq_index = irq_index };
     valid_params_if(PIO, irq_index < RP1_PIO_IRQ_COUNT);
-    (void)rp1_ioctl(pio, PIO_IOC_IRQ_IS_ENABLED, &args);
+    pio_report_status(pio, rp1_ioctl(pio, PIO_IOC_IRQ_IS_ENABLED, &args), "Failed RP1 PIO_IOC_IRQ_IS_ENABLED");
     return args.enabled;
 }
 
@@ -966,14 +959,14 @@ static void rp1_pio_set_irqn_source_mask_enabled(PIO pio, uint irq_index, uint32
     struct rp1_pio_set_irqn_source_mask_enabled_args args =
         { .irq_index = irq_index, .source_mask = source_mask, .enabled = enabled };
     valid_params_if(PIO, irq_index < RP1_PIO_IRQ_COUNT);
-    (void)rp1_ioctl(pio, PIO_IOC_SET_IRQN_SOURCE_MASK_ENABLED, &args);
+    pio_report_status(pio, rp1_ioctl(pio, PIO_IOC_SET_IRQN_SOURCE_MASK_ENABLED, &args), "Failed RP1 PIO_IOC_SET_IRQN_SOURCE_MASK_ENABLED");
 }
 
 static bool rp1_pio_interrupt_get(PIO pio, uint pio_interrupt_num)
 {
     struct rp1_pio_interrupt_get_args args = { .pio_interrupt_num = pio_interrupt_num };
     invalid_params_if(PIO, pio_interrupt_num >= NUM_SM_IRQS);
-    (void)rp1_ioctl(pio, PIO_IOC_INTERRUPT_GET, &args);
+    pio_report_status(pio, rp1_ioctl(pio, PIO_IOC_INTERRUPT_GET, &args), "Failed RP1 PIO_IOC_INTERRUPT_GET");
     return !!args.active;
 }
 
@@ -981,13 +974,13 @@ static void rp1_pio_interrupt_clear(PIO pio, uint pio_interrupt_num)
 {
     struct rp1_pio_interrupt_clear_args args = { .pio_interrupt_num = pio_interrupt_num };
     invalid_params_if(PIO, pio_interrupt_num >= NUM_SM_IRQS);
-    (void)rp1_ioctl(pio, PIO_IOC_INTERRUPT_CLEAR, &args);
+    pio_report_status(pio, rp1_ioctl(pio, PIO_IOC_INTERRUPT_CLEAR, &args), "Failed RP1 PIO_IOC_INTERRUPT_CLEAR");
 }
 
 static int rp1_pio_irq_claim(PIO pio)
 {
     struct rp1_pio_irq_claim_args args = { .irq_index = -1 };
-    (void)rp1_ioctl(pio, PIO_IOC_IRQ_CLAIM, &args);
+    pio_report_status(pio, rp1_ioctl(pio, PIO_IOC_IRQ_CLAIM, &args), "Failed RP1 PIO_IOC_IRQ_CLAIM");
     return args.irq_index;
 }
 

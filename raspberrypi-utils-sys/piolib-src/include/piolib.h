@@ -146,7 +146,7 @@ struct pio_chip {
     int (*pio_sm_xfer_data)(PIO pio, uint sm, uint dir, uint data_bytes, void *data);
 
     bool (*pio_can_add_program_at_offset)(PIO pio, const pio_program_t *program, uint offset);
-    uint (*pio_add_program_at_offset)(PIO pio, const pio_program_t *program, uint offset);
+    int (*pio_add_program_at_offset)(PIO pio, const pio_program_t *program, uint offset);
     bool (*pio_remove_program)(PIO pio, const pio_program_t *program, uint loaded_offset);
     bool (*pio_clear_instruction_memory)(PIO pio);
     uint (*pio_encode_delay)(PIO pio, uint cycles);
@@ -177,33 +177,33 @@ struct pio_chip {
     uint (*pio_encode_nop)(PIO pio);
 
     bool (*pio_sm_claim)(PIO pio, uint sm);
-    bool (*pio_sm_claim_mask)(PIO pio, uint mask);
+    int (*pio_sm_claim_mask)(PIO pio, uint mask);
     int (*pio_sm_claim_unused)(PIO pio, bool required);
     bool (*pio_sm_unclaim)(PIO pio, uint sm);
     bool (*pio_sm_is_claimed)(PIO pio, uint sm);
 
-    void (*pio_sm_init)(PIO pio, uint sm, uint initial_pc, const pio_sm_config *config);
+    int (*pio_sm_init)(PIO pio, uint sm, uint initial_pc, const pio_sm_config *config);
     void (*pio_sm_set_config)(PIO pio, uint sm, const pio_sm_config *config);
-    void (*pio_sm_exec)(PIO pio, uint sm, uint instr, bool blocking);
-    void (*pio_sm_clear_fifos)(PIO pio, uint sm);
+    int (*pio_sm_exec)(PIO pio, uint sm, uint instr, bool blocking);
+    int (*pio_sm_clear_fifos)(PIO pio, uint sm);
     void (*pio_sm_set_clkdiv_int_frac)(PIO pio, uint sm, uint16_t div_int, uint8_t div_frac);
     void (*pio_sm_set_clkdiv)(PIO pio, uint sm, float div);
     void (*pio_sm_set_pins)(PIO pio, uint sm, uint32_t pin_values);
-    void (*pio_sm_set_pins_with_mask)(PIO pio, uint sm, uint32_t pin_values, uint32_t pin_mask);
-    void (*pio_sm_set_pindirs_with_mask)(PIO pio, uint sm, uint32_t pin_dirs, uint32_t pin_mask);
+    int (*pio_sm_set_pins_with_mask)(PIO pio, uint sm, uint32_t pin_values, uint32_t pin_mask);
+    int (*pio_sm_set_pindirs_with_mask)(PIO pio, uint sm, uint32_t pin_dirs, uint32_t pin_mask);
     void (*pio_sm_set_consecutive_pindirs)(PIO pio, uint sm, uint pin_base, uint pin_count, bool is_out);
     void (*pio_sm_set_enabled)(PIO pio, uint sm, bool enabled);
-    void (*pio_sm_set_enabled_mask)(PIO pio, uint32_t mask, bool enabled);
+    int (*pio_sm_set_enabled_mask)(PIO pio, uint32_t mask, bool enabled);
     void (*pio_sm_restart)(PIO pio, uint sm);
     void (*pio_sm_restart_mask)(PIO pio, uint32_t mask);
     void (*pio_sm_clkdiv_restart)(PIO pio, uint sm);
     void (*pio_sm_clkdiv_restart_mask)(PIO pio, uint32_t mask);
-    void (*pio_sm_enable_sync)(PIO pio, uint32_t mask);
-    void (*pio_sm_put)(PIO pio, uint sm, uint32_t data, bool blocking);
-    uint32_t (*pio_sm_get)(PIO pio, uint sm, bool blocking);
+    int (*pio_sm_enable_sync)(PIO pio, uint32_t mask);
+    int (*pio_sm_put)(PIO pio, uint sm, uint32_t data, bool blocking);
+    int (*pio_sm_get)(PIO pio, uint sm, bool blocking, uint32_t *result);
     void (*pio_sm_set_dmactrl)(PIO pio, uint sm, bool is_tx, uint32_t ctrl);
     uint32_t (*pio_sm_get_dmactrl)(PIO pio, uint sm, bool is_tx);
-    uint32_t (*pio_sm_get_flags)(PIO pio, uint sm, uint32_t flags, bool clear, uint32_t timeout);
+    int (*pio_sm_get_flags)(PIO pio, uint sm, uint32_t flags, bool clear, uint32_t timeout, uint32_t *result);
     void (*pio_sm_drain_tx_fifo)(PIO pio, uint sm);
     bool (*pio_sm_is_rx_fifo_empty)(PIO pio, uint sm);
     bool (*pio_sm_is_rx_fifo_full)(PIO pio, uint sm);
@@ -229,14 +229,14 @@ struct pio_chip {
     void (*smc_set_mov_status)(PIO pio, pio_sm_config *c, enum pio_mov_status_type status_sel, uint status_n);
 
     uint32_t (*clock_get_hz)(PIO pio, enum clock_index clk_index);
-    void (*pio_gpio_init)(PIO, uint pin);
+    int (*pio_gpio_init)(PIO, uint pin);
     void (*gpio_init)(PIO pio, uint gpio);
-    void (*gpio_set_function)(PIO pio, uint gpio, enum gpio_function fn);
-    void (*gpio_set_pulls)(PIO pio, uint gpio, bool up, bool down);
-    void (*gpio_set_outover)(PIO pio, uint gpio, uint value);
-    void (*gpio_set_inover)(PIO pio, uint gpio, uint value);
-    void (*gpio_set_oeover)(PIO pio, uint gpio, uint value);
-    void (*gpio_set_input_enabled)(PIO pio, uint gpio, bool enabled);
+    int (*gpio_set_function)(PIO pio, uint gpio, enum gpio_function fn);
+    int (*gpio_set_pulls)(PIO pio, uint gpio, bool up, bool down);
+    int (*gpio_set_outover)(PIO pio, uint gpio, uint value);
+    int (*gpio_set_inover)(PIO pio, uint gpio, uint value);
+    int (*gpio_set_oeover)(PIO pio, uint gpio, uint value);
+    int (*gpio_set_input_enabled)(PIO pio, uint gpio, bool enabled);
     void (*gpio_set_drive_strength)(PIO pio, uint gpio, enum gpio_drive_strength drive);
 
     void (*set_irqn_source_mask_enabled)(PIO pio, uint irq_index, uint32_t source_mask, bool enabled);
@@ -325,6 +325,134 @@ static inline void pio_enable_fatal_errors(PIO pio, bool enable)
     pio->errors_are_fatal = enable;
 }
 
+/* Compatibility wrappers report errors through pio_get_error(). */
+static inline void pio_report_status(PIO pio, int status, const char *message)
+{
+    if (status < 0)
+        pio_error(pio, message);
+}
+
+/*
+ * Checked operations return a negative errno on failure and a nonnegative
+ * result on success. Program loading returns the loaded offset. FIFO reads
+ * and flag reads return zero and store the value on success.
+ *
+ * These operations return errors regardless of the fatal-error setting.
+ */
+static inline int pio_sm_init_checked(PIO pio, uint sm, uint initial_pc, const pio_sm_config *config)
+{
+    check_pio_param(pio);
+    return pio->chip->pio_sm_init(pio, sm, initial_pc, config);
+}
+
+static inline int pio_sm_exec_checked(PIO pio, uint sm, uint instr, bool blocking)
+{
+    check_pio_param(pio);
+    return pio->chip->pio_sm_exec(pio, sm, instr, blocking);
+}
+
+static inline int pio_sm_clear_fifos_checked(PIO pio, uint sm)
+{
+    check_pio_param(pio);
+    return pio->chip->pio_sm_clear_fifos(pio, sm);
+}
+
+static inline int pio_sm_set_pins_with_mask_checked(PIO pio, uint sm, uint32_t pin_values, uint32_t pin_mask)
+{
+    check_pio_param(pio);
+    return pio->chip->pio_sm_set_pins_with_mask(pio, sm, pin_values, pin_mask);
+}
+
+static inline int pio_sm_set_pindirs_with_mask_checked(PIO pio, uint sm, uint32_t pin_dirs, uint32_t pin_mask)
+{
+    check_pio_param(pio);
+    return pio->chip->pio_sm_set_pindirs_with_mask(pio, sm, pin_dirs, pin_mask);
+}
+
+static inline int pio_set_sm_mask_enabled_checked(PIO pio, uint32_t mask, bool enabled)
+{
+    check_pio_param(pio);
+    return pio->chip->pio_sm_set_enabled_mask(pio, mask, enabled);
+}
+
+static inline int pio_enable_sm_in_sync_mask_checked(PIO pio, uint32_t mask)
+{
+    check_pio_param(pio);
+    return pio->chip->pio_sm_enable_sync(pio, mask);
+}
+
+static inline int pio_sm_put_checked(PIO pio, uint sm, uint32_t data, bool blocking)
+{
+    check_pio_param(pio);
+    return pio->chip->pio_sm_put(pio, sm, data, blocking);
+}
+
+static inline int gpio_set_function_checked(PIO pio, uint gpio, enum gpio_function fn)
+{
+    check_pio_param(pio);
+    return pio->chip->gpio_set_function(pio, gpio, fn);
+}
+
+static inline int gpio_set_pulls_checked(PIO pio, uint gpio, bool up, bool down)
+{
+    check_pio_param(pio);
+    return pio->chip->gpio_set_pulls(pio, gpio, up, down);
+}
+
+static inline int gpio_set_outover_checked(PIO pio, uint gpio, uint value)
+{
+    check_pio_param(pio);
+    return pio->chip->gpio_set_outover(pio, gpio, value);
+}
+
+static inline int gpio_set_inover_checked(PIO pio, uint gpio, uint value)
+{
+    check_pio_param(pio);
+    return pio->chip->gpio_set_inover(pio, gpio, value);
+}
+
+static inline int gpio_set_oeover_checked(PIO pio, uint gpio, uint value)
+{
+    check_pio_param(pio);
+    return pio->chip->gpio_set_oeover(pio, gpio, value);
+}
+
+static inline int gpio_set_input_enabled_checked(PIO pio, uint gpio, bool enabled)
+{
+    check_pio_param(pio);
+    return pio->chip->gpio_set_input_enabled(pio, gpio, enabled);
+}
+
+static inline int pio_gpio_init_checked(PIO pio, uint pin)
+{
+    check_pio_param(pio);
+    return pio->chip->pio_gpio_init(pio, pin);
+}
+
+static inline int pio_claim_sm_mask_checked(PIO pio, uint mask)
+{
+    check_pio_param(pio);
+    return pio->chip->pio_sm_claim_mask(pio, mask);
+}
+
+static inline int pio_add_program_at_offset_checked(PIO pio, const pio_program_t *program, uint offset)
+{
+    check_pio_param(pio);
+    return pio->chip->pio_add_program_at_offset(pio, program, offset);
+}
+
+static inline int pio_sm_get_flags_checked(PIO pio, uint sm, uint32_t flags, bool clear, uint32_t timeout, uint32_t *result)
+{
+    check_pio_param(pio);
+    return pio->chip->pio_sm_get_flags(pio, sm, flags, clear, timeout, result);
+}
+
+static inline int pio_sm_get_checked(PIO pio, uint sm, bool blocking, uint32_t *result)
+{
+    check_pio_param(pio);
+    return pio->chip->pio_sm_get(pio, sm, blocking, result);
+}
+
 static inline uint pio_get_sm_count(PIO pio)
 {
     check_pio_param(pio);
@@ -381,19 +509,15 @@ static inline bool pio_can_add_program_at_offset(PIO pio, const pio_program_t *p
 
 static inline uint pio_add_program(PIO pio, const pio_program_t *program)
 {
-    uint offset;
-    check_pio_param(pio);
-    offset = pio->chip->pio_add_program_at_offset(pio, program, PIO_ORIGIN_ANY);
-    if (offset == PIO_ORIGIN_INVALID)
-        pio_error(pio, "No program space");
-    return offset;
+    int offset = pio_add_program_at_offset_checked(pio, program, PIO_ORIGIN_ANY);
+    pio_report_status(pio, offset, "Failed to load PIO program");
+    return offset < 0 ? PIO_ORIGIN_INVALID : (uint)offset;
 }
 
 static inline void pio_add_program_at_offset(PIO pio, const pio_program_t *program, uint offset)
 {
-    check_pio_param(pio);
-    if (pio->chip->pio_add_program_at_offset(pio, program, offset) == PIO_ORIGIN_INVALID)
-        pio_error(pio, "No program space");
+    pio_report_status(pio, pio_add_program_at_offset_checked(pio, program, offset),
+                      "Failed to load PIO program");
 }
 
 static inline void pio_remove_program(PIO pio, const pio_program_t *program, uint loaded_offset)
@@ -575,9 +699,7 @@ static inline void pio_sm_claim(PIO pio, uint sm)
 
 static inline void pio_claim_sm_mask(PIO pio, uint mask)
 {
-    check_pio_param(pio);
-    if (!pio->chip->pio_sm_claim_mask(pio, mask))
-        pio_error(pio, "Failed to claim masked SMs");
+    pio_report_status(pio, pio_claim_sm_mask_checked(pio, mask), "Failed to claim masked SMs");
 }
 
 static inline void pio_sm_unclaim(PIO pio, uint sm)
@@ -600,8 +722,8 @@ static inline bool pio_sm_is_claimed(PIO pio, uint sm)
 
 static inline void pio_sm_init(PIO pio, uint sm, uint initial_pc, const pio_sm_config *config)
 {
-    check_pio_param(pio);
-    pio->chip->pio_sm_init(pio, sm, initial_pc, config);
+    pio_report_status(pio, pio_sm_init_checked(pio, sm, initial_pc, config),
+                      "Failed to initialize PIO state machine");
 }
 
 static inline void pio_sm_set_config(PIO pio, uint sm, const pio_sm_config *config)
@@ -612,20 +734,20 @@ static inline void pio_sm_set_config(PIO pio, uint sm, const pio_sm_config *conf
 
 static inline void pio_sm_exec(PIO pio, uint sm, uint instr)
 {
-    check_pio_param(pio);
-    pio->chip->pio_sm_exec(pio, sm, instr, false);
+    pio_report_status(pio, pio_sm_exec_checked(pio, sm, instr, false),
+                      "Failed to execute PIO instruction");
 }
 
 static inline void pio_sm_exec_wait_blocking(PIO pio, uint sm, uint instr)
 {
-    check_pio_param(pio);
-    pio->chip->pio_sm_exec(pio, sm, instr, true);
+    pio_report_status(pio, pio_sm_exec_checked(pio, sm, instr, true),
+                      "Failed to execute PIO instruction");
 }
 
 static inline void pio_sm_clear_fifos(PIO pio, uint sm)
 {
-    check_pio_param(pio);
-    pio->chip->pio_sm_clear_fifos(pio, sm);
+    pio_report_status(pio, pio_sm_clear_fifos_checked(pio, sm),
+                      "Failed to clear PIO FIFOs");
 }
 
 static inline void pio_sm_set_clkdiv_int_frac(PIO pio, uint sm, uint16_t div_int, uint8_t div_frac)
@@ -648,14 +770,14 @@ static inline void pio_sm_set_pins(PIO pio, uint sm, uint32_t pin_values)
 
 static inline void pio_sm_set_pins_with_mask(PIO pio, uint sm, uint32_t pin_values, uint32_t pin_mask)
 {
-    check_pio_param(pio);
-    pio->chip->pio_sm_set_pins_with_mask(pio, sm, pin_values, pin_mask);
+    pio_report_status(pio, pio_sm_set_pins_with_mask_checked(pio, sm, pin_values, pin_mask),
+                      "Failed to set PIO pin values");
 }
 
 static inline void pio_sm_set_pindirs_with_mask(PIO pio, uint sm, uint32_t pin_dirs, uint32_t pin_mask)
 {
-    check_pio_param(pio);
-    pio->chip->pio_sm_set_pindirs_with_mask(pio, sm, pin_dirs, pin_mask);
+    pio_report_status(pio, pio_sm_set_pindirs_with_mask_checked(pio, sm, pin_dirs, pin_mask),
+                      "Failed to set PIO pin directions");
 }
 
 static inline void pio_sm_set_consecutive_pindirs(PIO pio, uint sm, uint pin_base, uint pin_count, bool is_out)
@@ -672,8 +794,8 @@ static inline void pio_sm_set_enabled(PIO pio, uint sm, bool enabled)
 
 static inline void pio_set_sm_mask_enabled(PIO pio, uint32_t mask, bool enabled)
 {
-    check_pio_param(pio);
-    pio->chip->pio_sm_set_enabled_mask(pio, mask, enabled);
+    pio_report_status(pio, pio_set_sm_mask_enabled_checked(pio, mask, enabled),
+                      "Failed to change PIO state machine enable mask");
 }
 
 static inline void pio_sm_restart(PIO pio, uint sm)
@@ -702,9 +824,9 @@ static inline void pio_clkdiv_restart_sm_mask(PIO pio, uint32_t mask)
 
 static inline void pio_enable_sm_in_sync_mask(PIO pio, uint32_t mask)
 {
-    check_pio_param(pio);
-    pio->chip->pio_sm_enable_sync(pio, mask);
-};
+    pio_report_status(pio, pio_enable_sm_in_sync_mask_checked(pio, mask),
+                      "Failed to start PIO state machines in sync");
+}
 
 static inline void pio_sm_set_dmactrl(PIO pio, uint sm, bool is_tx, uint32_t ctrl)
 {
@@ -720,20 +842,20 @@ static inline uint32_t pio_sm_get_dmactrl(PIO pio, uint sm, bool is_tx)
 
 static inline uint32_t pio_sm_wait_flags(PIO pio, uint sm, uint32_t flags, bool clear, uint32_t timeout)
 {
-    check_pio_param(pio);
-    return pio->chip->pio_sm_get_flags(pio, sm, flags, clear, timeout);
+    uint32_t result = 0;
+    pio_report_status(pio, pio_sm_get_flags_checked(pio, sm, flags, clear, timeout, &result),
+                      "Failed to get PIO FIFO flags");
+    return result;
 }
 
 static inline uint32_t pio_sm_get_flags(PIO pio, uint sm, uint32_t flags, bool clear)
 {
-    check_pio_param(pio);
-    return pio->chip->pio_sm_get_flags(pio, sm, flags, clear, 0);
+    return pio_sm_wait_flags(pio, sm, flags, clear, 0);
 }
 
 static inline void pio_sm_clear_flags(PIO pio, uint sm, uint32_t flags)
 {
-    check_pio_param(pio);
-    (void)pio->chip->pio_sm_get_flags(pio, sm, flags, true, 0);
+    (void)pio_sm_wait_flags(pio, sm, flags, true, 0);
 }
 
 static inline bool pio_sm_is_rx_fifo_empty(PIO pio, uint sm)
@@ -780,26 +902,30 @@ static inline void pio_sm_drain_tx_fifo(PIO pio, uint sm)
 
 static inline void pio_sm_put(PIO pio, uint sm, uint32_t data)
 {
-    check_pio_param(pio);
-    pio->chip->pio_sm_put(pio, sm, data, false);
+    pio_report_status(pio, pio_sm_put_checked(pio, sm, data, false),
+                      "Failed to write PIO FIFO");
 }
 
 static inline void pio_sm_put_blocking(PIO pio, uint sm, uint32_t data)
 {
-    check_pio_param(pio);
-    pio->chip->pio_sm_put(pio, sm, data, true);
+    pio_report_status(pio, pio_sm_put_checked(pio, sm, data, true),
+                      "Failed to write PIO FIFO");
 }
 
 static inline uint32_t pio_sm_get(PIO pio, uint sm)
 {
-    check_pio_param(pio);
-    return pio->chip->pio_sm_get(pio, sm, false);
+    uint32_t result = 0;
+    pio_report_status(pio, pio_sm_get_checked(pio, sm, false, &result),
+                      "Failed to read PIO FIFO");
+    return result;
 }
 
 static inline uint32_t pio_sm_get_blocking(PIO pio, uint sm)
 {
-    check_pio_param(pio);
-    return pio->chip->pio_sm_get(pio, sm, true);
+    uint32_t result = 0;
+    pio_report_status(pio, pio_sm_get_checked(pio, sm, true, &result),
+                      "Failed to read PIO FIFO");
+    return result;
 }
 
 static inline pio_sm_config pio_get_default_sm_config_for_pio(PIO pio)
@@ -948,8 +1074,7 @@ static inline void sm_config_set_mov_status(pio_sm_config *c, enum pio_mov_statu
 
 static inline void pio_gpio_init(PIO pio, uint pin)
 {
-    check_pio_param(pio);
-    pio->chip->pio_gpio_init(pio, pin);
+    pio_report_status(pio, pio_gpio_init_checked(pio, pin), "Failed to select PIO pin function");
 }
 
 static inline uint32_t clock_get_hz(enum clock_index clk_index)
@@ -967,38 +1092,44 @@ static inline void gpio_init(uint gpio)
 static inline void gpio_set_function(uint gpio, enum gpio_function fn)
 {
     PIO pio = pio_get_current();
-    pio->chip->gpio_set_function(pio, gpio, fn);
+    pio_report_status(pio, gpio_set_function_checked(pio, gpio, fn),
+                      "Failed to set GPIO function");
 }
 
 
 static inline void gpio_set_pulls(uint gpio, bool up, bool down)
 {
     PIO pio = pio_get_current();
-    pio->chip->gpio_set_pulls(pio, gpio, up, down);
+    pio_report_status(pio, gpio_set_pulls_checked(pio, gpio, up, down),
+                      "Failed to set GPIO pulls");
 }
 
 static inline void gpio_set_outover(uint gpio, uint value)
 {
     PIO pio = pio_get_current();
-    pio->chip->gpio_set_outover(pio, gpio, value);
+    pio_report_status(pio, gpio_set_outover_checked(pio, gpio, value),
+                      "Failed to set GPIO output override");
 }
 
 static inline void gpio_set_inover(uint gpio, uint value)
 {
     PIO pio = pio_get_current();
-    pio->chip->gpio_set_inover(pio, gpio, value);
+    pio_report_status(pio, gpio_set_inover_checked(pio, gpio, value),
+                      "Failed to set GPIO input override");
 }
 
 static inline void gpio_set_oeover(uint gpio, uint value)
 {
     PIO pio = pio_get_current();
-    pio->chip->gpio_set_oeover(pio, gpio, value);
+    pio_report_status(pio, gpio_set_oeover_checked(pio, gpio, value),
+                      "Failed to set GPIO output-enable override");
 }
 
 static inline void gpio_set_input_enabled(uint gpio, bool enabled)
 {
     PIO pio = pio_get_current();
-    pio->chip->gpio_set_input_enabled(pio, gpio, enabled);
+    pio_report_status(pio, gpio_set_input_enabled_checked(pio, gpio, enabled),
+                      "Failed to change GPIO input enable");
 }
 
 static inline void gpio_set_drive_strength(uint gpio, enum gpio_drive_strength drive)

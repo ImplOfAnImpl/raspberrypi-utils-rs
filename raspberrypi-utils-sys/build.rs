@@ -6,6 +6,7 @@ fn main() {
     let include_dir = piolib_dir.join("include");
 
     println!("cargo:rerun-if-changed=wrapper.h");
+    println!("cargo:rerun-if-changed={}", piolib_dir.display());
 
     // Build the library using cmake
     let dst = cmake::Config::new(&piolib_dir)
